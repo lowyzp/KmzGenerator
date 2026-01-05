@@ -10,6 +10,17 @@ from docx.shared import Inches, Pt
 from docx.enum.section import WD_ORIENT
 from docx.oxml.ns import qn
 
+def clean_text_standard(text):
+    """Remove espaços, pontos e padroniza o nome para ordenação e exibição"""
+    if not text: return ""
+    # Remove espaços, remove pontos extras e garante o padrão LU-01
+    return text.strip().replace(' ', '').replace('.', '-')
+
+def natural_key(string_):
+    """Função auxiliar para ordenação natural (ex: LU-2 antes de LU-10)"""
+    cleaned = clean_text_standard(string_)
+    return [int(s) if s.isdigit() else s.lower() for s in re.split(r'(\d+)', cleaned)]
+
 def configurar_fonte_arial(doc):
     """Configura a fonte padrão do documento para Arial 11"""
     style = doc.styles['Normal']
@@ -35,7 +46,7 @@ def process_kmz_logic(kmz_file_path, output_dir, gerar_fotos, gerar_tabela):
     tree = ET.parse(kml_path)
     root = tree.getroot()
 
-    # --- INICIALIZAR DOCUMENTOS (Condicionalmente) ---
+    # --- INICIALIZAR DOCUMENTOS ---
     doc_fotos = Document() if gerar_fotos else None
     if doc_fotos: configurar_fonte_arial(doc_fotos)
     
@@ -47,15 +58,20 @@ def process_kmz_logic(kmz_file_path, output_dir, gerar_fotos, gerar_tabela):
         sec_res.page_width, sec_res.page_height = sec_res.page_height, sec_res.page_width
         sec_res.top_margin = sec_res.bottom_margin = sec_res.left_margin = sec_res.right_margin = Inches(0.5)
 
+    # --- COLETA E ORDENAÇÃO DOS PLACEMARKS ---
     placemarks = root.findall('.//kml:Placemark', namespace)
-    placemarks.sort(key=lambda x: (x.find('kml:name', namespace).text if x.find('kml:name', namespace) is not None else ""))
+    
+    # Ordenação Crítica: Limpa os nomes antes de comparar para evitar saltos na lista
+    placemarks.sort(key=lambda x: natural_key(x.find('kml:name', namespace).text if x.find('kml:name', namespace) is not None else ""))
 
     current_table = None
 
     for index, placemark in enumerate(placemarks):
         name_node = placemark.find('kml:name', namespace)
         raw_name = name_node.text if name_node is not None else "Sem_Nome"
-        formatted_name = raw_name.replace('.', '-')
+        
+        # Nome formatado (sem espaços e sem pontos) usado em todo o documento
+        formatted_name = clean_text_standard(raw_name)
         
         desc_node = placemark.find('.//kml:SimpleData[@name="Description"]', namespace)
         description = desc_node.text if desc_node is not None else ""
@@ -66,7 +82,7 @@ def process_kmz_logic(kmz_file_path, output_dir, gerar_fotos, gerar_tabela):
             c_list = coords_node.text.strip().split(',')
             if len(c_list) >= 3: lon, lat, alt = c_list[0], c_list[1], c_list[2]
 
-        # --- LÓGICA DO DOC 1 (FOTOS) ---
+        # --- DOC 1: FOTOS ---
         if gerar_fotos:
             if index > 0: doc_fotos.add_page_break()
             p_header = doc_fotos.add_paragraph()
@@ -77,7 +93,7 @@ def process_kmz_logic(kmz_file_path, output_dir, gerar_fotos, gerar_tabela):
             doc_fotos.add_paragraph(f"Longitude: {lon}")
             doc_fotos.add_paragraph(f"Altitude: {alt}")
 
-        # --- LÓGICA DO DOC 2 (TABELAS) ---
+        # --- DOC 2: TABELAS ---
         if gerar_tabela:
             if index % 2 == 0:
                 if index > 0: doc_resumo.add_page_break()
@@ -98,6 +114,7 @@ def process_kmz_logic(kmz_file_path, output_dir, gerar_fotos, gerar_tabela):
             cells_res[1].text = f"Latitude: {lat}"
             cells_res[2].text = f"Longitude: {lon}"
             cells_res[3].text = f"Altitude: {alt}"
+            
             for cell in cells_res:
                 for p in cell.paragraphs:
                     for run in p.runs:
@@ -128,7 +145,6 @@ def process_kmz_logic(kmz_file_path, output_dir, gerar_fotos, gerar_tabela):
 
         if name_node is not None: name_node.text = formatted_name
 
-    # Salvar apenas o que foi solicitado
     tree.write(os.path.join(output_dir, "doc.kml"), encoding='utf-8', xml_declaration=True)
     if gerar_fotos:
         doc_fotos.save(os.path.join(output_dir, "Relatorio_Fotos_Completo.docx"))
@@ -164,9 +180,8 @@ def executar_programa():
 
 root = tk.Tk()
 root.title("Gerador de Relatórios KMZ - Criado por Luiz Zinevicius")
-root.geometry("520x400")
+root.geometry("520x420")
 
-# Campos de seleção
 tk.Label(root, text="Arquivo KMZ:", font=("Arial", 10)).pack(pady=(20, 0))
 f1 = tk.Frame(root); f1.pack(pady=5)
 entry_kmz = tk.Entry(f1, width=55); entry_kmz.pack(side=tk.LEFT, padx=5)
@@ -177,15 +192,13 @@ f2 = tk.Frame(root); f2.pack(pady=5)
 entry_destino = tk.Entry(f2, width=55); entry_destino.pack(side=tk.LEFT, padx=5)
 tk.Button(f2, text="...", command=selecionar_pasta).pack(side=tk.LEFT)
 
-# Toggle Switches (Checkbuttons)
 var_fotos = tk.BooleanVar(value=True)
 var_tabela = tk.BooleanVar(value=True)
 
 tk.Label(root, text="Opções de Geração:", font=("Arial", 10, "bold")).pack(pady=(20, 5))
 tk.Checkbutton(root, text="Gerar documento com as fotos", variable=var_fotos, font=("Arial", 10)).pack(anchor=tk.W, padx=60)
-tk.Checkbutton(root, text="Gerar tabela de imagens", variable=var_tabela, font=("Arial", 10)).pack(anchor=tk.W, padx=60)
+tk.Checkbutton(root, text="Gerar tabela de imagens (Resumo)", variable=var_tabela, font=("Arial", 10)).pack(anchor=tk.W, padx=60)
 
-# Botão Executar
 tk.Button(root, text="GERAR RELATÓRIOS", command=executar_programa, bg="#2196F3", fg="white", font=("Arial", 11, "bold"), height=2).pack(pady=25)
 
 root.mainloop()
